@@ -15,8 +15,7 @@ void InitializeLog() {
 }
 
 SKSEPluginLoad(const SKSE::LoadInterface *skse) {
-    SKSE::Init(skse);
-    
+    SKSE::Init(skse, { .log = false }); //InitializeLog opens the log file
 
     InitializeLog();
     SKSE::AllocTrampoline(1 << 7);

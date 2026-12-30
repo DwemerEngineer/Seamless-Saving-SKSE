@@ -1,9 +1,17 @@
 {
     "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "dependencies": [
-    "commonlibsse-ng",
+    "directxmath",
+    "directxtk",
+    "rapidcsv",
+    {
+      "name": "spdlog",
+      "default-features": false,
+      "features": [ "wchar" ]
+    },
+    "xbyak",
     "minhook",
-    "spdlog",
-    "boost-algorithm"
+    "boost-algorithm",
+    "boost-unordered"
   ]
 }
