@@ -37,7 +37,6 @@ if(DEFINED ENV{SKYRIM_MODS_FOLDER} AND IS_DIRECTORY "$ENV{SKYRIM_MODS_FOLDER}")
 endif()
 
 # Otherwise, you can set OUTPUT_FOLDER to any place you'd like :)
-set(OUTPUT_FOLDER "D:/SteamLibrary/steamapps/common/Skyrim Special Edition/MO2/mods/Seamless Saving")
 
 include($ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake)
 # Setup your SKSE plugin as an SKSE plugin!
@@ -51,8 +50,8 @@ target_precompile_headers(${PROJECT_NAME} PRIVATE PCH.h) # <--- PCH.h is require
 
 find_package(minhook CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE minhook::minhook)
-find_package(boost REQUIRED COMPONENTS algorithm)
-target_link_directories(${PROJECT_NAME} PRIVATE boost::algorithm)
+find_package(boost_unordered CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PRIVATE Boost::unordered)
 find_package(xbyak CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE xbyak::xbyak)
 
