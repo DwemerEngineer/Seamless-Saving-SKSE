@@ -5,7 +5,10 @@ public:
 	static void Install();
 	static void ResetCaches();
 protected:
-	static void SaveVM(void* thiz, RE::SaveStorageWrapper* save, RE::SkyrimScript::SaveFileHandleReaderWriter* writer, bool bForceResetState);
+	static bool InstallVMHook();
+	static RE::BSStorage::WriteBuffer SerializeVM();
+
+	static bool SaveVM(RE::BSScript::IVMSaveLoadInterface* thiz, RE::SaveStorageWrapper* save, RE::SkyrimScript::SaveFileHandleReaderWriter* writer, bool bForceResetState);
 	static void SaveGame(RE::BGSSaveLoadGame* thiz, RE::Win32FileType* fileStream);
 	static RE::BSStorageDefs::ErrorCode EnsureCapacity(RE::SaveStorageWrapper* thiz, unsigned __int64 size);
 
@@ -26,7 +29,7 @@ protected:
 	static inline REL::Relocation<decltype(InsertFormID)> _InsertFormID;
 
 	
-	static void Save(RE::BGSSaveLoadManager* thiz, unsigned int type, unsigned int a3, char* a4);
+	static bool Save(RE::BGSSaveLoadManager* thiz, unsigned int type, unsigned int a3, char* a4);
 	static inline REL::Relocation<decltype(Save)> _Save;
 
 };

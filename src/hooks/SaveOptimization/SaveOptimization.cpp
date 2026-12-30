@@ -55,11 +55,7 @@ void SaveOptimization::Install()
     
     
     {  //Multithrad VM Save
-        //REL::Relocation<LPVOID>savevm{ RELOCATION_ID(34732, 35638), REL::VariantOffset(0x11A, 0x11A, 0) };
-        //_SaveVM = SKSE::GetTrampoline().write_call<5>(savevm.address(), SaveVM);
-		REL::Relocation<LPVOID>savevm{ RELOCATION_ID(98105, 104828) };
-		MH_CreateHook(savevm.get(), SaveVM, (LPVOID*)&_SaveVM); 
-
+        //SaveVM is hooked in InstallVMHook, the VM doesn't exist yet
         REL::Relocation<LPVOID>savegame{ RELOCATION_ID(34676, 35599) };
         MH_CreateHook(savegame.get(), SaveGame, (LPVOID*)&_SaveGame);
 
@@ -98,7 +94,39 @@ void SaveOptimization::Install()
         if (msg->type == SKSE::MessagingInterface::kNewGame) {
             ResetCaches();
         }
+        else if (msg->type == SKSE::MessagingInterface::kDataLoaded) {
+            if (!InstallVMHook()) {
+                //The other hooks write broken saves without this one
+                logger::critical("Failed to hook the VM's SaveGame, save optimization is disabled");
+                MH_DisableHook(MH_ALL_HOOKS);
+            }
+        }
 	});
+}
+
+//Hooks through the vtable because Open Papyrus replaces the VM and its SaveGame
+bool SaveOptimization::InstallVMHook()
+{
+    auto&& vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+    if (!vm) return false;
+
+    auto&& vtable = *reinterpret_cast<LPVOID**>(static_cast<RE::BSScript::IVMSaveLoadInterface*>(vm));
+    auto target = vtable[1]; //SaveGame
+
+    auto status = MH_CreateHook(target, SaveVM, reinterpret_cast<LPVOID*>(&_SaveVM));
+    if (status == MH_OK) status = MH_EnableHook(target);
+    if (status != MH_OK) {
+        logger::error("MinHook error: {}", MH_StatusToString(status));
+        return false;
+    }
+
+    HMODULE owner = nullptr;
+    char ownerPath[MAX_PATH]{};
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(target), &owner);
+    GetModuleFileNameA(owner, ownerPath, MAX_PATH);
+    logger::info("Hooked the VM's SaveGame at {} in {}", target, ownerPath);
+
+    return true;
 }
 
 void SaveOptimization::ResetCaches()
@@ -109,11 +137,33 @@ void SaveOptimization::ResetCaches()
 	StringTableCacheLookup.emplace("", 0);
 }
 
-void SaveOptimization::SaveVM(void* thiz, RE::SaveStorageWrapper* save, RE::SkyrimScript::SaveFileHandleReaderWriter* writer, bool bForceResetState) {
-    
-    if (!vmSave.valid()) return _SaveVM(thiz, save, writer, bForceResetState); //if not populated just use original
+//Caller must free startPtr
+RE::BSStorage::WriteBuffer SaveOptimization::SerializeVM() {
+    vmSaveThreadID = GetCurrentThreadId();
 
-    auto&& writebuf = vmSave.get();
+    char svWrapperSpace[0x38]{};
+    char fileStrSpace[0xBE8]{};
+    RE::SaveStorageWrapper* svWrapper = Ctor(&svWrapperSpace, reinterpret_cast<RE::Win32FileType*>(&fileStrSpace), 64 * 1024 * 1024);
+
+    auto writer = RE::VTABLE_SkyrimScript__SaveFileHandleReaderWriter[0].address();
+
+    auto&& vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+
+    if (!_SaveVM(static_cast<RE::BSScript::IVMSaveLoadInterface*>(vm), svWrapper, reinterpret_cast<RE::SkyrimScript::SaveFileHandleReaderWriter*>(&writer), false))
+        logger::warn("The VM's SaveGame reported a failure");
+
+    RE::BSStorage::WriteBuffer result = *svWrapper->buffer;
+
+    Dtor(svWrapper);
+
+    vmSaveThreadID = 0;
+    return result;
+}
+
+bool SaveOptimization::SaveVM(RE::BSScript::IVMSaveLoadInterface* thiz, RE::SaveStorageWrapper* save, RE::SkyrimScript::SaveFileHandleReaderWriter* writer, bool bForceResetState) {
+    
+    //Can't fall back to the original, the hooked string table writes nothing
+    auto&& writebuf = vmSave.valid() ? vmSave.get() : SerializeVM();
 
   //  { //Field Testing
   //      char svWrapperSpace[0x38]{};
@@ -148,35 +198,26 @@ void SaveOptimization::SaveVM(void* thiz, RE::SaveStorageWrapper* save, RE::Skyr
     save->bWriteToBuffer = true;
 
     free(writebuf.startPtr);
-    return;
+    return true;
 }
 
 void SaveOptimization::SaveGame(RE::BGSSaveLoadGame* thiz, RE::Win32FileType* fileStream) {
+    if (vmSave.valid()) free(vmSave.get().startPtr); //Unused result from the last save
+
+    //Open Papyrus can crash if its SaveGame runs while scripts are active
+    auto&& vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+    if (!vm || !vm->IsCompletelyFrozen()) {
+        logger::info("The VM is not frozen, skipping the background VM save");
+        return _SaveGame(thiz, fileStream);
+    }
+
     auto promise = std::make_shared<std::promise<RE::BSStorage::WriteBuffer>>();
     vmSave = promise->get_future();
 
     //thiz->formIDMap.unk00.reserve()
 
     std::thread([promise] {
-        vmSaveThreadID = GetCurrentThreadId();
-
-        char svWrapperSpace[0x38]{};
-        char fileStrSpace[0xBE8]{};
-        RE::SaveStorageWrapper* svWrapper = Ctor(&svWrapperSpace, (RE::Win32FileType*)&fileStrSpace, 64 * 1024 * 1024);
-		auto&& writebuf = svWrapper->buffer;
-
-        auto writer = RE::VTABLE_SkyrimScript__SaveFileHandleReaderWriter[0].address();
-
-		auto&& vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-
-        _SaveVM(((char*)vm + 0x18), svWrapper, (RE::SkyrimScript::SaveFileHandleReaderWriter*) & writer, false);
-        //_SaveVM(RE::SkyrimVM::GetSingleton(), svWrapper);
-
-        promise->set_value({writebuf->size, writebuf->startPtr, writebuf->curPtr});
-
-        Dtor(svWrapper);
-
-        vmSaveThreadID = 0;
+        promise->set_value(SerializeVM());
     }).detach();
 
     return _SaveGame(thiz, fileStream);
@@ -310,13 +351,13 @@ unsigned int SaveOptimization::InsertFormID(RE::BGSSaveLoadFormIDMap* thiz, RE::
     return result;
 }
 
-void SaveOptimization::Save(RE::BGSSaveLoadManager* thiz, unsigned int type, unsigned int a3, char* a4)
+bool SaveOptimization::Save(RE::BGSSaveLoadManager* thiz, unsigned int type, unsigned int a3, char* a4)
 {
     if (type == 2) { //Manual Save
 		MH_DisableHook(MH_ALL_HOOKS);
-        _Save(thiz, type, a3, a4);
+        bool saved = _Save(thiz, type, a3, a4); //The game retries on false
         MH_EnableHook(MH_ALL_HOOKS);
-        return;
+        return saved;
     }
     return _Save(thiz, type, a3, a4);
 }
